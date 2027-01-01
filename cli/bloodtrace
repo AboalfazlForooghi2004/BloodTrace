@@ -5,7 +5,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 CORE=ROOT/'bloodtrace'
 LIVE=ROOT/'live/bloodtrace-live'
-VERSION='0.4.0'
+VERSION='0.5.0'
+LIVE_COMMANDS=('live','inspect','flows','protocols','talkers')
 
 def interfaces():
     result=[]
@@ -80,16 +81,26 @@ def save_profile(a):
 
 def main(argv=None):
     argv=list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] not in ('live','compare','interfaces','doctor','profile','--version','-V','--help','-h'):
+    if argv and argv[0]=='__complete':
+        from completion import complete
+        parts=argv[1:]
+        if parts and parts[0]=='--': parts=parts[1:]
+        for value in complete(parts[:-1],parts[-1] if parts else ''): print(value)
+        return 0
+    if argv and argv[0] not in (*LIVE_COMMANDS,'compare','interfaces','doctor','profile','completion','--version','-V','--help','-h'):
         return subprocess.call([str(CORE),*argv])  # legacy offline flags/files
     p=argparse.ArgumentParser(prog='bloodtrace',description='Packet path analysis and live monitoring')
     p.add_argument('--version','-V',action='version',version=f'BloodTrace {VERSION}')
     sub=p.add_subparsers(dest='cmd')
-    l=sub.add_parser('live',help='live monitor / correlate'); l.add_argument('interfaces',nargs='*')
+    l=sub.add_parser('live',aliases=list(LIVE_COMMANDS[1:]),help='monitor, inspect packets, flows, protocols or talkers'); l.add_argument('interfaces',nargs='*')
     l.add_argument('-f','--filter',default=None); l.add_argument('-w','--window',type=float,default=None); l.add_argument('-r','--refresh',type=float,default=None)
     l.add_argument('-p','--profile'); l.add_argument('--json',action='store_true'); l.add_argument('--duration',type=float,default=0)
     l.add_argument('--buffer-mib',type=int,default=8); l.add_argument('--immediate',action='store_true')
     l.add_argument('--allow-root',action='store_true',help='disposable lab only')
+    l.add_argument('--view',choices=['auto','overview','packets','flows','protocols','talkers'])
+    l.add_argument('--display',default=''); l.add_argument('--sample-limit',type=int,default=512)
+    l.add_argument('--export'); l.add_argument('--analyze',action='store_true'); l.add_argument('--pcap')
+    co=sub.add_parser('completion',help='print shell completion setup'); co.add_argument('shell',choices=['bash','zsh','fish'])
     c=sub.add_parser('compare',help='offline comparison'); c.add_argument('files',nargs='+'); c.add_argument('--table',action='store_true'); c.add_argument('--tui',action='store_true')
     i=sub.add_parser('interfaces',help='list interfaces'); i.add_argument('--json',action='store_true')
     sub.add_parser('doctor',help='check dependencies and privileges')
@@ -121,7 +132,15 @@ def main(argv=None):
             else:
                 d,_=profile_dir()
                 for x in sorted(d.glob('*.json')): print(x.stem)
-        elif a.cmd=='live':
+        elif a.cmd=='completion':
+            path=ROOT/'completions'/{'bash':'bloodtrace.bash','zsh':'bloodtrace.zsh','fish':'bloodtrace.fish'}[a.shell]
+            print(path.read_text(),end='')
+        elif a.cmd in LIVE_COMMANDS:
+            if a.pcap:
+                if a.cmd!='inspect' or a.interfaces or a.profile or a.export or a.display:
+                    raise ValueError('--pcap is for offline inspect only; no live interfaces, export or display filter')
+                return subprocess.call([str(CORE),'--inspect',a.pcap])
+            view=a.view or {'inspect':'packets','flows':'flows','protocols':'protocols','talkers':'talkers'}.get(a.cmd,'auto')
             profile=get_profile(a.profile) if a.profile else {}
             if a.profile and a.interfaces: raise ValueError('provide interfaces or profile, not both')
             names=a.interfaces or profile.get('interfaces',[]); f=a.filter if a.filter is not None else profile.get('filter')
@@ -137,6 +156,10 @@ def main(argv=None):
                   '--refresh',str(a.refresh if a.refresh is not None else profile.get('refresh',1)),'--duration',str(a.duration),'--buffer-mib',str(a.buffer_mib)]
             for name in names: args+=['--iface='+name]
             if f is not None: args+=['--filter='+f]
+            args+=['--view',view,'--sample-limit',str(a.sample_limit)]
+            if a.display: args+=['--display='+a.display]
+            if a.export: args+=['--export='+a.export]
+            if a.analyze: args+=['--analyze']
             if a.json: args+=['--json']
             if a.immediate: args+=['--immediate']
             if a.allow_root: args+=['--allow-root']

@@ -15,7 +15,7 @@ jobs:
           tar -xzf /tmp/blood.tar.gz -C "$HOME/blood-sdk"
           echo "$HOME/blood-sdk" >> "$GITHUB_PATH"
           sudo apt-get update
-          sudo apt-get install -y clang-19 libpcap-dev iproute2 iptables
+          sudo apt-get install -y clang-19 libpcap-dev iproute2 iptables zsh fish
           echo 'BLOOD_CC=/usr/bin/clang-19' >> "$GITHUB_ENV"
       - name: Check, lint, native and VM tests
         run: |
@@ -31,6 +31,8 @@ jobs:
           set -o pipefail
           python3 tests/live_windows.py ./bloodtrace | tee /tmp/live-window-tests.txt
           python3 tests/ux.py
+          python3 tests/inspector.py ./bloodtrace
+          python3 tests/completion.py
           home=$(mktemp -d)
           HOME="$home" bash install.sh
           "$home/.local/bin/bloodtrace" --version
@@ -57,11 +59,11 @@ jobs:
           git archive HEAD | tar -xf - -C /tmp/live-pack/bloodtrace
           cp bloodtrace /tmp/live-pack/bloodtrace/
           cp -r fixtures /tmp/live-pack/bloodtrace/
-          (cd /tmp/live-pack/bloodtrace && sha256sum bloodtrace live/bloodtrace-live live/dashboard.py cli/bloodtrace install.sh > evidence/build.sha256)
-          tar -czf dist/BloodTrace-v0.4.0-linux-x86_64.tar.gz -C /tmp/live-pack bloodtrace
-          (cd dist && sha256sum BloodTrace-v0.4.0-linux-x86_64.tar.gz > SHA256SUMS)
+          (cd /tmp/live-pack/bloodtrace && sha256sum bloodtrace live/bloodtrace-live live/dashboard.py live/analysis_v05.py cli/bloodtrace cli/completion.py completions/* install.sh > evidence/build.sha256)
+          tar -czf dist/BloodTrace-v0.5.0-linux-x86_64.tar.gz -C /tmp/live-pack bloodtrace
+          (cd dist && sha256sum BloodTrace-v0.5.0-linux-x86_64.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: BloodTrace-v0.4.0-linux-x86_64
+          name: BloodTrace-v0.5.0-linux-x86_64
           path: dist/
           if-no-files-found: error

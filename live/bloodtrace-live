@@ -18,6 +18,7 @@ import resource
 import contextlib
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from dashboard import Dashboard
+from analysis_v05 import aggregate, filter_packets, parse_display, export_window
 
 class Header(C.Structure):
     _fields_ = [('sec', C.c_long), ('usec', C.c_long), ('caplen', C.c_uint32), ('wirelen', C.c_uint32)]
@@ -132,7 +133,7 @@ class Capture:
         if self.handle: self.lib.pcap_close(self.handle); self.handle=None
 
 PCAP_HEADER=struct.pack('<IHHIIII',0xa1b2c3d4,2,4,0,0,65535,1)
-def correlate(binary, windows, now, temp, timeout):
+def correlate(binary, windows, now, temp, timeout, analysis=None, sample_limit=512):
     """Capture instantaneous rolling snapshots; no protocol parsing here."""
     paths=[]; metadata=[]
     # Freeze packet ingestion for the short snapshot copy, not while writing or matching.
@@ -144,11 +145,29 @@ def correlate(binary, windows, now, temp, timeout):
             w.expire(now)
             rows=[data for ts,data in w.rows if ts<=now]
             metadata.append(dict(interface=w.name,observed_total=w.total,window_packets=len(rows),
-                window_record_bytes=sum(map(len,rows)),capacity_evictions_total=w.evicted,expired_total=w.expired,
+                window_record_bytes=sum(map(len,rows)),window_wire_bytes=sum(int.from_bytes(rec[12:16],'little') for rec in rows),capacity_evictions_total=w.evicted,expired_total=w.expired,
                 pcap_stats=w.stats,capture_error=w.error))
             paths.append(rows)
     finally:
         for w in reversed(windows): w.lock.release()
+    if analysis is not None:
+        packets=[]
+        for i,rows in enumerate(paths):
+            # Each interface contributes at most the newest N packets. Preserve display index.
+            selected=rows[-sample_limit:]
+            p=Path(temp)/f'inspect-{i}.pcap'
+            with p.open('wb') as f:
+                f.write(PCAP_HEADER); f.writelines(selected)
+            result=subprocess.run([str(binary),'--inspect',str(p)],capture_output=True,check=True,timeout=timeout)
+            parsed=json.loads(result.stdout)
+            if len(parsed)!=len(selected): raise RuntimeError('unexpected Blood inspector row count')
+            for row in parsed:
+                row['interface']=metadata[i]['interface']
+                row['number']+=len(rows)-len(selected)
+                packets.append(row)
+        packets.sort(key=lambda r:(r['sec'], r['fraction'] if r['nano'] else r['fraction']*1000))
+        analysis.update(aggregate(packets,sum(m['window_packets'] for m in metadata)))
+        analysis['packets']=packets
     if len(windows)==1: return metadata,[]
     files=[]
     for i,rows in enumerate(paths):
@@ -184,7 +203,7 @@ def render(report):
 
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.4.0')
+    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.5.0')
     p.add_argument('--iface',action='append',required=True,help='Ordered Ethernet interface (1–8; one = monitor)')
     p.add_argument('--filter',default='',help='libpcap BPF expression (same for every interface)')
     p.add_argument('--window',type=float,default=5)
@@ -192,6 +211,11 @@ def parse_args(argv=None):
     p.add_argument('--duration',type=float,default=0,help='Seconds; 0 runs until Ctrl-C')
     p.add_argument('--buffer-mib',type=int,default=8,help='Requested kernel buffer per interface (1–64 MiB)')
     p.add_argument('--immediate',action='store_true',help='Disable buffered batching (comparison mode)')
+    p.add_argument('--view',choices=['auto','overview','packets','flows','protocols','talkers'],default='auto')
+    p.add_argument('--analyze',action='store_true',help='Include bounded header analysis in JSON')
+    p.add_argument('--display',default='',help='Display filter (AND terms, not capture BPF)')
+    p.add_argument('--sample-limit',type=int,default=512,help='Latest packets analyzed per interface (1–2048)')
+    p.add_argument('--export',type=Path,help='Save final single-interface rolling PCAP; file must not exist')
     p.add_argument('--max-packets',type=int,default=20000)
     p.add_argument('--max-bytes',type=int,default=4*1024*1024,help='Per-window PCAP record bytes')
     p.add_argument('--binary',type=Path,default=Path(__file__).resolve().parent.parent/'bloodtrace')
@@ -201,6 +225,10 @@ def parse_args(argv=None):
     if not (1<=len(a.iface)<=8 and len(set(a.iface))==len(a.iface)): p.error('1–8 distinct interfaces required')
     if not (1<=a.window<=60 and .2<=a.refresh<=min(10,a.window) and 0<=a.duration<=86400): p.error('invalid time bounds')
     if not (1<=a.max_packets<=50000 and 65551<=a.max_bytes<=16*1024*1024): p.error('invalid resource bounds')
+    if not 1<=a.sample_limit<=2048: p.error('sample limit must be 1–2048')
+    try: parse_display(a.display)
+    except ValueError as e: p.error(str(e))
+    if a.export and len(a.iface)!=1: p.error('export requires exactly one interface')
     if not 1<=a.buffer_mib<=64: p.error('buffer must be 1–64 MiB')
     if not a.binary.is_file() or not os.access(a.binary,os.X_OK): p.error('BloodTrace executable missing; use --binary')
     a.binary=a.binary.resolve()
@@ -229,25 +257,43 @@ def main(argv=None):
         start=time.monotonic(); seq=0; prev=start
         print('BloodTrace LIVE ready',file=sys.stderr,flush=True)
         use_tui=a.tui or (not a.json and sys.stdout.isatty())
-        with tempfile.TemporaryDirectory(prefix='bloodtrace-live-') as tmp, (Dashboard() if use_tui else contextlib.nullcontext()) as dashboard:
+        analyze=a.analyze or bool(a.display) or a.view in ('packets','flows','protocols','talkers') or use_tui
+        initial_view=a.view if a.view!='auto' else ('packets' if len(windows)==1 else 'overview')
+        with tempfile.TemporaryDirectory(prefix='bloodtrace-live-') as tmp, (Dashboard(initial_view,a.display) if use_tui else contextlib.nullcontext()) as dashboard:
             while True:
                 deadline=min(prev+a.refresh,start+a.duration) if a.duration else prev+a.refresh
                 wait=max(0,deadline-time.monotonic())
                 if dashboard: dashboard.wait(stop,wait)
                 else: stop.wait(wait)
                 now=time.monotonic()
-                meta,reports=correlate(a.binary,windows,now,tmp,max(5,a.refresh*3))
+                analysis={} if analyze else None
+                meta,reports=correlate(a.binary,windows,now,tmp,max(5,a.refresh*3),analysis,a.sample_limit)
                 seq+=1
-                for x in meta: x['window_pps']=round(x['window_packets']/min(a.window,max(now-start,.001)),2)
+                for x in meta:
+                    seconds=min(a.window,max(now-start,.001))
+                    x['window_pps']=round(x['window_packets']/seconds,2)
+                    x['window_mbps']=round(x['window_wire_bytes']*8/seconds/1e6,6)
                 usage=resource.getrusage(resource.RUSAGE_SELF); child=resource.getrusage(resource.RUSAGE_CHILDREN)
                 report=dict(sequence=seq,effective_uid=os.geteuid(),filter=a.filter,buffer_mib=a.buffer_mib,immediate=a.immediate,
                     resource_usage=dict(self_cpu_seconds=usage.ru_utime+usage.ru_stime,child_cpu_seconds=child.ru_utime+child.ru_stime,self_peak_rss_kib=usage.ru_maxrss,child_peak_rss_kib=child.ru_maxrss),window_seconds=a.window,elapsed_seconds=round(now-start,3),
                     interfaces=meta,comparisons=reports,warning='Unmatched observations are not proof of a drop; window boundaries and capture loss apply.')
+                if analysis is not None:
+                    report['analysis']=analysis
+                    report['display_filter']=a.display
+                    if not dashboard:
+                        analysis['packets']=filter_packets(analysis['packets'],a.display)
                 if dashboard: dashboard.draw(report)
                 else: print(json.dumps(report,separators=(',',':')),flush=True)
                 if any(x['capture_error'] for x in meta): return 1
                 if stop.is_set() or (a.duration and now-start>=a.duration): break
                 prev=now
+        if a.export:
+            stop.set()
+            for c in captures:
+                if c.thread: c.thread.join()
+            records,_=windows[0].snapshot(time.monotonic())
+            export_window(a.export,records,PCAP_HEADER)
+            print(f'Exported {len(records)} retained packets to {a.export}',file=sys.stderr)
         return 0
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as e:
         print(f'BloodTrace LIVE: {e}',file=sys.stderr); return 1

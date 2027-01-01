@@ -14,7 +14,7 @@ assert spark([0,1,2])
 r['interfaces']=r['interfaces'][:1];r['comparisons']=[]
 assert 'MONITOR mode' in '\n'.join(lines(r))
 cli=ROOT/'cli/bloodtrace'
-assert subprocess.check_output([cli,'--version'],text=True).strip()=='BloodTrace 0.4.0'
+assert subprocess.check_output([cli,'--version'],text=True).strip()=='BloodTrace 0.5.0'
 assert isinstance(json.loads(subprocess.check_output([cli,'interfaces','--json'],text=True)),list)
 bad=subprocess.run([cli,'live','nonexistent-bloodtrace-device'],capture_output=True,text=True)
 assert bad.returncode==2 and 'unknown interface' in bad.stderr
@@ -54,3 +54,35 @@ with tempfile.TemporaryDirectory() as name:
     except OSError: pass
     else: raise AssertionError('symlink followed')
 print('PASS profile round-trip, no overwrite, no symlink follow')
+
+# Packet inspector PTY: enter a decoded header, switch flows/protocols/top talkers,
+# then enter an exact display filter and restore the terminal.
+packet=dict(number=1,interface='lo',sec=1,fraction=2,nano=False,captured=42,wire=42,
+    layers=['Ethernet','IPv4','UDP'],status='ok',ethertype=2048,src_mac='aa',dst_mac='bb',
+    src='192.0.2.1',dst='192.0.2.2',ip_version=4,ip_protocol=17,ttl=64,
+    transport='UDP',sport=12345,dport=53,has_ports=True,app_hint='DNS (port hint)',
+    vlans=[],mpls_labels=[],tunnel='',dns_header=False)
+from analysis_v05 import aggregate
+r['analysis']=aggregate([packet],1);r['analysis']['packets']=[packet]
+from dashboard import packet_lines
+assert 'DNS (port hint)' in '\n'.join(packet_lines(r,'packets','udp'))
+assert 'No matching' in '\n'.join(packet_lines(r,'packets','tcp'))
+assert 'Transport UDP | ports 12345 -> 53' in '\n'.join(packet_lines(r,'header','',selected=packet))
+master,slave=pty.openpty()
+import fcntl,struct
+fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',35,130,0,0))
+code="import sys,threading,json;sys.path.insert(0,"+repr(str(ROOT/'live'))+");from dashboard import Dashboard;r=json.loads("+repr(json.dumps(r))+");stop=threading.Event();\nwith Dashboard('packets') as d: d.draw(r);d.wait(stop,8);assert stop.is_set()"
+p=subprocess.Popen([sys.executable,'-c',code],stdin=slave,stdout=slave,stderr=slave,env=env)
+data=b''
+def expect(token):
+    global data
+    deadline=time.monotonic()+2
+    while token not in data and time.monotonic()<deadline:
+        if select.select([master],[],[],.1)[0]: data+=os.read(master,8192)
+    assert token in data,(token,data)
+expect(b'PACKETS'); os.write(master,b'\r'); expect(b'Transport UDP'); os.write(master,b'2'); expect(b'TOP DIRECTIONAL')
+os.write(master,b'3'); expect(b'PROTOCOL'); os.write(master,b'4'); expect(b'TOP SOURCES')
+os.write(master,b'/tcp\r'); expect(b'No matching sample'); os.write(master,b'q')
+assert p.wait(timeout=3)==0
+os.close(master);os.close(slave)
+print('PASS inspector PTY: packet header, flows, protocols, talkers, display filter')
