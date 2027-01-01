@@ -1,0 +1,28 @@
+PASS routing and changed MAC/TTL, big-endian ns
+PASS one missing packet and inserted VLAN, little-endian ns
+PASS VXLAN inner-packet identity
+PASS GENEVE with option header
+PASS duplicates are ambiguous, not falsely matched
+PASS TCP transport
+PASS fragment not correlated
+PASS unsupported Ethernet payload skipped
+PASS ordered three-point correlation
+PASS reverse comparison reports right-only
+PASS rejects truncated.pcap
+PASS rejects link.pcap
+PASS all 462 truncated-prefix inputs (no signals)
+PASS IPv6 Hop Limit
+PASS IPv6 gap
+PASS IPv6 destination options
+PASS IPv6 fragmented input skipped
+PASS IPv6 TCP
+PASS IPv6 GENEVE inner packet
+PASS MPLS label push
+PASS MPLS label swap and TTL/TC
+PASS MPLS pop
+PASS MPLS IPv6 explicit-null
+PASS MPLS malformed and excessive labels
+PASS IPv4 and IPv6 key namespaces distinct
+PASS noninteractive table
+PASS TUI PTY navigation/detail pagination/quit
+ALL integration groups passed

@@ -1,0 +1,122 @@
+{
+  "workload": "synthetic IPv4 UDP, unique identities, changed Ethernet MAC/IP TTL, one missing and one extra, aligned timestamps",
+  "packets_per_capture": 2000,
+  "bytes_per_capture": 146024,
+  "expected_counts": [
+    1999,
+    1,
+    1
+  ],
+  "iterations": 10,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "processor": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "commands": {
+    "BloodTrace": [
+      "./bloodtrace",
+      "left.pcap",
+      "right.pcap"
+    ],
+    "pcap_diff full": [
+      "/path/to/pcap_diff",
+      "--range-a=[14:]",
+      "--range-b=[14:]",
+      "--byte-mask=0000000001001111111111111100",
+      "--search-method=full",
+      "-v",
+      "left.pcap",
+      "right.pcap"
+    ],
+    "pcap_diff timestamp": [
+      "/path/to/pcap_diff",
+      "--range-a=[14:]",
+      "--range-b=[14:]",
+      "--byte-mask=0000000001001111111111111100",
+      "--search-method=timestamp",
+      "-v",
+      "left.pcap",
+      "right.pcap"
+    ],
+    "cohosh/pcapdiff": [
+      "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+      "/path/to/cohosh-pcapdiff",
+      "left.pcap",
+      "right.pcap"
+    ]
+  },
+  "binaries_sha256": {
+    "bloodtrace": "58c651bc2f66561e0d2d4c13caf0745180eb1cdfec5d9d1663b6da8c21f94245",
+    "/path/to/pcap_diff": "ebc457407174e65c2ced975d653c71dfc1e8deaf550d75d58392bac3f079c03e"
+  },
+  "results": {
+    "BloodTrace": {
+      "wall_ms": [
+        5.940407,
+        5.908052,
+        5.785631,
+        5.991839,
+        5.183105,
+        6.416289,
+        5.640047,
+        15.196606,
+        5.293659,
+        5.432144
+      ],
+      "median_ms": 5.8468415,
+      "min_ms": 5.183105,
+      "max_ms": 15.196606
+    },
+    "pcap_diff full": {
+      "wall_ms": [
+        5.37203,
+        5.231438,
+        6.776212,
+        7.194435,
+        4.497227,
+        11.512456,
+        4.641894,
+        5.875683,
+        5.984197,
+        4.975418
+      ],
+      "median_ms": 5.6238565000000005,
+      "min_ms": 4.497227,
+      "max_ms": 11.512456
+    },
+    "pcap_diff timestamp": {
+      "wall_ms": [
+        3.069926,
+        3.582316,
+        6.058907,
+        4.091795,
+        2.623006,
+        3.574617,
+        3.425138,
+        4.362209,
+        2.91119,
+        3.078637
+      ],
+      "median_ms": 3.4998775,
+      "min_ms": 2.623006,
+      "max_ms": 6.058907
+    },
+    "cohosh/pcapdiff": {
+      "wall_ms": [
+        1425.350718,
+        1138.255224,
+        1346.727823,
+        1343.878399,
+        1158.232846,
+        1211.149193,
+        1249.584818,
+        1258.346138,
+        1205.484098,
+        1303.67487
+      ],
+      "median_ms": 1253.965478,
+      "min_ms": 1138.255224,
+      "max_ms": 1425.350718
+    }
+  },
+  "cohosh_script_sha256": "739678415a67ad575876676f7fc85665eec753099042e4152f2f4558db820127",
+  "scope": "warm cache, shared VM; process startup and output capture included; parity checked on every invocation; not general performance or equivalent functionality"
+}

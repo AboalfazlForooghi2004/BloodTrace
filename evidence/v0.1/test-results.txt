@@ -1,0 +1,25 @@
+blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)
+Debian clang version 19.1.7 (3+b1)
+Target: x86_64-pc-linux-gnu
+Thread model: posix
+InstalledDir: /tmp/blood-toolchain/clang/usr/lib/llvm-19/bin
+ok: check
+ok: 0 lint findings
+ok listed=0 picked=5 executed=0 passed=5 failed=0 skipped=0 refused=0 cached=5
+PASS routing and changed MAC/TTL, big-endian ns
+PASS one missing packet and inserted VLAN, little-endian ns
+PASS VXLAN inner-packet identity
+PASS GENEVE with option header
+PASS duplicates are ambiguous, not falsely matched
+PASS TCP transport
+PASS fragment not correlated
+PASS unsupported Ethernet payload skipped
+PASS ordered three-point correlation
+PASS reverse comparison reports right-only
+PASS rejects truncated.pcap
+PASS rejects link.pcap
+PASS all 462 truncated-prefix inputs (no signals)
+ALL 13 integration groups passed
+Lab syntax: PASS (not executed)
+ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0
+ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0

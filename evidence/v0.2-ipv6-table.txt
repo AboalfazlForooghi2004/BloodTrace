@@ -1,0 +1,28 @@
+BloodTrace | Offline packet correlation
+Stage 1/2   "fixtures/ipv6-source.pcap" -> "fixtures/ipv6-router.pcap"
+------------------------------------------------------------
+Observed: 6 -> 6   Skipped: 0 / 0
+Unique matches: 6   Ambiguous keys: 0
+Left only: 0   Right only: 0
+TTL/Hop Limit: 6   VLAN: 0   Tunnel: 0
+MPLS stack: 0   MPLS TTL: 0   MPLS TC: 0
+Changes (examples 1-4 of 6, max 32)
+  #1 -> #1 IPv6 ttl 64->63 VLAN untagged->untagged
+  #2 -> #2 IPv6 ttl 64->63 VLAN untagged->untagged
+  #3 -> #3 IPv6 ttl 64->63 VLAN untagged->untagged
+  #4 -> #4 IPv6 ttl 64->63 VLAN untagged->untagged
+BloodTrace | Offline packet correlation
+Stage 2/2   "fixtures/ipv6-router.pcap" -> "fixtures/ipv6-destination.pcap"
+------------------------------------------------------------
+Observed: 6 -> 5   Skipped: 0 / 0
+Unique matches: 5   Ambiguous keys: 0
+Left only: 1   Right only: 0
+GAP: unmatched observations (not proof of a drop)
+TTL/Hop Limit: 5   VLAN: 0   Tunnel: 0
+MPLS stack: 0   MPLS TTL: 0   MPLS TC: 0
+Left-only packet numbers: [3] (first 1)
+Changes (examples 1-4 of 5, max 32)
+  #1 -> #1 IPv6 ttl 63->62 VLAN untagged->untagged
+  #2 -> #2 IPv6 ttl 63->62 VLAN untagged->untagged
+  #4 -> #3 IPv6 ttl 63->62 VLAN untagged->untagged
+  #5 -> #4 IPv6 ttl 63->62 VLAN untagged->untagged

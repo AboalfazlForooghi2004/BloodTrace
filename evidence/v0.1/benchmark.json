@@ -1,0 +1,25 @@
+{
+  "workload": "two synthetic Ethernet IPv4/UDP captures, 50k packets each",
+  "packets_per_capture": 50000,
+  "bytes_per_capture": 3650024,
+  "iterations": 10,
+  "wall_ms": [
+    264.402496,
+    248.426359,
+    132.255322,
+    277.136225,
+    107.553076,
+    265.338756,
+    200.984513,
+    111.842242,
+    99.524799,
+    110.436719
+  ],
+  "median_ms": 166.61991749999999,
+  "min_ms": 99.524799,
+  "max_ms": 277.136225,
+  "python": "3.12.16",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "binary_sha256": "834433459be50d16336e4665b3a50dd59464226972aa5aa966755508516a9dc9",
+  "scope": "warm cache, shared VM, process startup and JSON included, parity asserted; no competitor measured"
+}

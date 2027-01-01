@@ -1,0 +1,50 @@
+BloodTrace | Offline packet correlation
+Stage 1/2   "fixtures/source.pcap" -> "fixtures/mpls-push.pcap"
+------------------------------------------------------------
+Observed: 6 -> 6   Skipped: 0 / 0
+Unique matches: 6   Ambiguous keys: 0
+Left only: 0   Right only: 0
+TTL/Hop Limit: 0   VLAN: 0   Tunnel: 0
+MPLS stack: 6   MPLS TTL: 6   MPLS TC: 6
+Changes (examples 1-4 of 6, max 32)
+  #1 -> #1 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [] -> [100,200]
+    TTL  [] -> [63,63]
+    TC   [] -> [0,0]
+  #2 -> #2 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [] -> [100,200]
+    TTL  [] -> [63,63]
+    TC   [] -> [0,0]
+  #3 -> #3 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [] -> [100,200]
+    TTL  [] -> [63,63]
+    TC   [] -> [0,0]
+  #4 -> #4 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [] -> [100,200]
+    TTL  [] -> [63,63]
+    TC   [] -> [0,0]
+BloodTrace | Offline packet correlation
+Stage 2/2   "fixtures/mpls-push.pcap" -> "fixtures/mpls-swap.pcap"
+------------------------------------------------------------
+Observed: 6 -> 6   Skipped: 0 / 0
+Unique matches: 6   Ambiguous keys: 0
+Left only: 0   Right only: 0
+TTL/Hop Limit: 0   VLAN: 0   Tunnel: 0
+MPLS stack: 6   MPLS TTL: 6   MPLS TC: 6
+Changes (examples 1-4 of 6, max 32)
+  #1 -> #1 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [100,200] -> [101,200]
+    TTL  [63,63] -> [62,62]
+    TC   [0,0] -> [3,3]
+  #2 -> #2 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [100,200] -> [101,200]
+    TTL  [63,63] -> [62,62]
+    TC   [0,0] -> [3,3]
+  #3 -> #3 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [100,200] -> [101,200]
+    TTL  [63,63] -> [62,62]
+    TC   [0,0] -> [3,3]
+  #4 -> #4 IPv4 ttl 64->64 VLAN untagged->untagged
+    MPLS [100,200] -> [101,200]
+    TTL  [63,63] -> [62,62]
+    TC   [0,0] -> [3,3]

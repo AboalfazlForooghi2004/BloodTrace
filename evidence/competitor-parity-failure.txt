@@ -1,0 +1,12 @@
+isginf/pcap-diff, revision d4c129e98527f42fbd94362d50608d5286e3f57d, Scapy 2.5.0, Python 3.12.
+Command: python3 pcap_diff.py -f m -f ii -i left.pcap -i right.pcap -l
+2000 synthetic observations per capture, exactly one left-only and one right-only ID, expected left-only = 1.
+Observed:
+Reading file left.pcap:
+Found 2000 packets
+Reading file right.pcap:
+Found 2000 packets
+Diffing packets: no ip id, no checksum,
+Found 0 different packets
+The 10000-packet workload also returned 0 instead of 1. Excluded from ranking: no comparable timing.
+Scapy 2.6.1 import was blocked by the environment's netlink restriction; Scapy 2.4.5 import failed with missing scapy.modules.six.moves; 2.5.0 imported successfully. No upstream competitor code was modified.

@@ -1,0 +1,88 @@
+{
+    "left_packets": 6,
+    "right_packets": 6,
+    "left_skipped": 0,
+    "right_skipped": 0,
+    "unique_matches": 6,
+    "left_only": 0,
+    "right_only": 0,
+    "ambiguous_keys": 0,
+    "ttl_changed": 0,
+    "vlan_changed": 0,
+    "tunnel_changed": 6,
+    "missing_left_packet_numbers": [],
+    "change_examples": [
+        {
+            "left_packet": 1,
+            "right_packet": 1,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        },
+        {
+            "left_packet": 2,
+            "right_packet": 2,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        },
+        {
+            "left_packet": 3,
+            "right_packet": 3,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        },
+        {
+            "left_packet": 4,
+            "right_packet": 4,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        },
+        {
+            "left_packet": 5,
+            "right_packet": 5,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        },
+        {
+            "left_packet": 6,
+            "right_packet": 6,
+            "left_ttl": 64,
+            "right_ttl": 64,
+            "left_vlan": 4096,
+            "right_vlan": 4096,
+            "left_tunnel": "none",
+            "right_tunnel": "geneve",
+            "left_vni": 0,
+            "right_vni": 200
+        }
+    ]
+}

@@ -1,0 +1,30 @@
+name: BloodTrace tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Blood SDK
+        run: |
+          curl --fail --location --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz -o /tmp/blood.tar.gz
+          echo '634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  /tmp/blood.tar.gz' | sha256sum -c -
+          mkdir -p "$HOME/blood-sdk"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/blood-sdk"
+          echo "$HOME/blood-sdk" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y clang-19
+          echo 'BLOOD_CC=/usr/bin/clang-19' >> "$GITHUB_ENV"
+      - name: Check, lint, native and VM tests
+        run: |
+          blood --version
+          blood check
+          blood lint
+          BLOOD_NO_VERDICT_CACHE=1 blood test --engine native
+          BLOOD_NO_VERDICT_CACHE=1 blood test --engine vm
+      - name: Build and integration
+        run: |
+          blood build --release -o bloodtrace
+          python3 tests/integration.py ./bloodtrace

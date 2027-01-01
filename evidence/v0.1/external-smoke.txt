@@ -1,0 +1,6 @@
+4eee693b9718b4fdaf1916ce19d825ce0cca18efb5998615c11bd86c9183acec  /tmp/blood-external/dns_tcp.pcap
+{"left_packets":11,"right_packets":11,"left_skipped":0,"right_skipped":0,"unique_matches":11,"left_only":0,"right_only":0,"ambiguous_keys":0,"ttl_changed":0,"vlan_changed":0,"tunnel_changed":0,"missing_left_packet_numbers":[],"change_examples":[]}
+dcb83420e7512dd4085e790d40a040bc5749decb5e551fb807da5689b990fa65  /tmp/blood-external/dns_udp.pcap
+{"left_packets":2,"right_packets":2,"left_skipped":0,"right_skipped":0,"unique_matches":2,"left_only":0,"right_only":0,"ambiguous_keys":0,"ttl_changed":0,"vlan_changed":0,"tunnel_changed":0,"missing_left_packet_numbers":[],"change_examples":[]}
+cc040d3793ab86e63eca7bef1c935389505c69523ea466a5290ce2bb6e480213  /tmp/blood-external/geneve.pcap
+{"left_packets":39,"right_packets":39,"left_skipped":6,"right_skipped":6,"unique_matches":33,"left_only":0,"right_only":0,"ambiguous_keys":0,"ttl_changed":0,"vlan_changed":0,"tunnel_changed":0,"missing_left_packet_numbers":[],"change_examples":[]}

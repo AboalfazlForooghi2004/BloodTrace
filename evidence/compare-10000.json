@@ -1,0 +1,98 @@
+{
+  "workload": "synthetic IPv4 UDP, unique identities, changed Ethernet MAC/IP TTL, one missing and one extra, aligned timestamps",
+  "packets_per_capture": 10000,
+  "bytes_per_capture": 730024,
+  "expected_counts": [
+    9999,
+    1,
+    1
+  ],
+  "iterations": 10,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "processor": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "commands": {
+    "BloodTrace": [
+      "./bloodtrace",
+      "left.pcap",
+      "right.pcap"
+    ],
+    "pcap_diff full": [
+      "/path/to/pcap_diff",
+      "--range-a=[14:]",
+      "--range-b=[14:]",
+      "--byte-mask=0000000001001111111111111100",
+      "--search-method=full",
+      "-v",
+      "left.pcap",
+      "right.pcap"
+    ],
+    "pcap_diff timestamp": [
+      "/path/to/pcap_diff",
+      "--range-a=[14:]",
+      "--range-b=[14:]",
+      "--byte-mask=0000000001001111111111111100",
+      "--search-method=timestamp",
+      "-v",
+      "left.pcap",
+      "right.pcap"
+    ]
+  },
+  "binaries_sha256": {
+    "bloodtrace": "58c651bc2f66561e0d2d4c13caf0745180eb1cdfec5d9d1663b6da8c21f94245",
+    "/path/to/pcap_diff": "ebc457407174e65c2ced975d653c71dfc1e8deaf550d75d58392bac3f079c03e"
+  },
+  "results": {
+    "BloodTrace": {
+      "wall_ms": [
+        41.560395,
+        29.884621,
+        54.8957,
+        21.108924,
+        26.717451,
+        23.092124,
+        24.019934,
+        21.744526,
+        21.396293,
+        30.403155
+      ],
+      "median_ms": 25.3686925,
+      "min_ms": 21.108924,
+      "max_ms": 54.8957
+    },
+    "pcap_diff full": {
+      "wall_ms": [
+        43.560743,
+        43.219328,
+        43.24103,
+        47.392431,
+        42.825223,
+        44.839992,
+        39.070827,
+        41.514271,
+        49.172314,
+        44.329573
+      ],
+      "median_ms": 43.4008865,
+      "min_ms": 39.070827,
+      "max_ms": 49.172314
+    },
+    "pcap_diff timestamp": {
+      "wall_ms": [
+        5.945003,
+        5.42214,
+        5.161491,
+        6.251941,
+        5.802267,
+        5.597513,
+        6.357547,
+        6.340866,
+        5.553268,
+        5.685734
+      ],
+      "median_ms": 5.7440005,
+      "min_ms": 5.161491,
+      "max_ms": 6.357547
+    }
+  },
+  "scope": "warm cache, shared VM; process startup and output capture included; parity checked on every invocation; not general performance or equivalent functionality"
+}
