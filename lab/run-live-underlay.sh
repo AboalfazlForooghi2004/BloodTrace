@@ -49,16 +49,17 @@ cat "$OUT/live.log"
 ip netns exec "$R" iptables -L FORWARD -v -n -x >"$OUT/ipv4-firewall.txt"
 ip netns exec "$R" ip6tables -L FORWARD -v -n -x >"$OUT/ipv6-firewall.txt"
 python3 - "$OUT" <<'PY'
-import pathlib,json,sys,re
+import pathlib,json,sys,re,os
 p=pathlib.Path(sys.argv[1]); frames=[json.loads(l) for l in (p/'live.jsonl').read_text().splitlines()]
 assert len(frames)>=2
 r=frames[-1]; c=r['comparisons'][0]
+if int(os.environ.get('SUDO_UID','0'))>0: assert r['effective_uid']==int(os.environ['SUDO_UID']),r
 assert (c['left_packets'],c['right_packets'],c['unique_matches'],c['left_only'],c['ttl_changed'])==(12,10,10,2,10),r
 assert c['ambiguous_keys']==c['left_skipped']==c['right_skipped']==0,r
 assert {x['ip_version'] for x in c['change_examples']}=={4,6},r
 assert all(x['capacity_evictions_total']==0 and not x['capture_error'] and x['pcap_stats'] is not None and x['pcap_stats']['kernel_dropped']==0 for x in r['interfaces']),r
 for name in ('ipv4','ipv6'):
     s=(p/f'{name}-firewall.txt').read_text()
-    assert re.search(r'^\s*1\s+\d+\s+DROP\s+udp\b',s,re.M),s
+    assert re.search(r'^\s*1\s+\d+\s+DROP\s+(?:udp|17)\b.*\bdpt:9001\b',s,re.M),s
 print(json.dumps(r)); print('PASS real dual-stack isolated routing, BPF, 2 firewall drops, live correlation')
 PY

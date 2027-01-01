@@ -218,7 +218,7 @@ def main(argv=None):
                 meta,reports=correlate(a.binary,windows,now,tmp,max(5,a.refresh*3))
                 seq+=1
                 for x in meta: x['window_pps']=round(x['window_packets']/min(a.window,max(now-start,.001)),2)
-                report=dict(sequence=seq,window_seconds=a.window,elapsed_seconds=round(now-start,3),
+                report=dict(sequence=seq,effective_uid=os.geteuid(),window_seconds=a.window,elapsed_seconds=round(now-start,3),
                     interfaces=meta,comparisons=reports,warning='Unmatched observations are not proof of a drop; window boundaries and capture loss apply.')
                 if a.tui or (not a.json and sys.stdout.isatty()):
                     print(('\x1b[2J\x1b[H' if sys.stdout.isatty() else '')+render(report),flush=True)
