@@ -63,3 +63,19 @@ for name in ('ipv4','ipv6'):
     assert re.search(r'^\s*1\s+\d+\s+DROP\s+(?:udp|17)\b.*\bdpt:9001\b',s,re.M),s
 print(json.dumps(r)); print('PASS real dual-stack isolated routing, BPF, 2 firewall drops, live correlation')
 PY
+ip netns exec "$R" python3 "$ROOT/live/bloodtrace-live" --binary "$BIN" --iface r0 --filter 'udp and dst port 9020' --window 5 --refresh .5 --duration 2 --json --allow-root >"$OUT/monitor.jsonl" 2>"$OUT/monitor.log" &
+pid=$!
+for i in {1..100}; do grep -q 'LIVE ready' "$OUT/monitor.log" && break; kill -0 "$pid"; sleep .05; done
+grep -q 'LIVE ready' "$OUT/monitor.log"
+ip netns exec "$A" python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+    for i in range(3): s.sendto(bytes([i]),('198.51.100.1',9020))
+PY
+wait "$pid"; pid=''
+python3 - "$OUT/monitor.jsonl" <<'PY'
+import json,sys
+r=json.loads(open(sys.argv[1]).read().splitlines()[-1])
+assert len(r['interfaces'])==1 and r['interfaces'][0]['observed_total']==3 and r['comparisons']==[],r
+print('PASS real single-interface monitor')
+PY
