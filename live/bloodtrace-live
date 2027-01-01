@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Linux libpcap capture adapter. All protocol decoding/matching is done by Blood."""
+import argparse
+import collections
+import ctypes as C
+import ctypes.util
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+class Header(C.Structure):
+    _fields_ = [('sec', C.c_long), ('usec', C.c_long), ('caplen', C.c_uint32), ('wirelen', C.c_uint32)]
+class Stat(C.Structure):
+    _fields_ = [('recv', C.c_uint), ('drop', C.c_uint), ('ifdrop', C.c_uint)]
+class Bpf(C.Structure):
+    _fields_ = [('length', C.c_uint), ('insns', C.c_void_p)]
+
+def pcap_library():
+    lib = C.CDLL(ctypes.util.find_library('pcap') or 'libpcap.so.0.8')
+    signatures = {
+        'pcap_create': (C.c_void_p, [C.c_char_p,C.c_char_p]),
+        'pcap_set_snaplen': (C.c_int,[C.c_void_p,C.c_int]),
+        'pcap_set_promisc': (C.c_int,[C.c_void_p,C.c_int]),
+        'pcap_set_timeout': (C.c_int,[C.c_void_p,C.c_int]),
+        'pcap_set_immediate_mode': (C.c_int,[C.c_void_p,C.c_int]),
+        'pcap_set_buffer_size': (C.c_int,[C.c_void_p,C.c_int]),
+        'pcap_activate': (C.c_int,[C.c_void_p]),
+        'pcap_datalink': (C.c_int,[C.c_void_p]),
+        'pcap_setnonblock': (C.c_int,[C.c_void_p,C.c_int,C.c_char_p]),
+        'pcap_geterr': (C.c_char_p,[C.c_void_p]),
+        'pcap_compile': (C.c_int,[C.c_void_p,C.POINTER(Bpf),C.c_char_p,C.c_int,C.c_uint32]),
+        'pcap_setfilter': (C.c_int,[C.c_void_p,C.POINTER(Bpf)]),
+        'pcap_freecode': (None,[C.POINTER(Bpf)]),
+        'pcap_next_ex': (C.c_int,[C.c_void_p,C.POINTER(C.POINTER(Header)),C.POINTER(C.POINTER(C.c_ubyte))]),
+        'pcap_stats': (C.c_int,[C.c_void_p,C.POINTER(Stat)]),
+        'pcap_close': (None,[C.c_void_p]),
+    }
+    for name,(restype,argtypes) in signatures.items():
+        fn=getattr(lib,name); fn.restype=restype; fn.argtypes=argtypes
+    return lib
+
+class Window:
+    def __init__(self, name, seconds, max_packets, max_bytes):
+        self.name=name; self.seconds=seconds; self.max_packets=max_packets; self.max_bytes=max_bytes
+        self.rows=collections.deque(); self.bytes=0; self.total=0; self.evicted=0; self.expired=0
+        self.stats=None; self.error=None; self.lock=threading.Lock()
+    def expire(self, now):
+        while self.rows and self.rows[0][0] < now-self.seconds:
+            _, data=self.rows.popleft(); self.bytes-=len(data); self.expired+=1
+    def append(self, now, record):
+        with self.lock:
+            self.total+=1; self.expire(now)
+            if len(record)>self.max_bytes:
+                self.evicted+=1; return
+            while self.rows and (len(self.rows)>=self.max_packets or self.bytes+len(record)>self.max_bytes):
+                _, data=self.rows.popleft(); self.bytes-=len(data); self.evicted+=1
+            self.rows.append((now,record)); self.bytes+=len(record)
+    def snapshot(self, now):
+        with self.lock:
+            self.expire(now)
+            data=[r for _,r in self.rows]
+            meta=dict(interface=self.name,observed_total=self.total,window_packets=len(data),
+                      window_record_bytes=self.bytes,capacity_evictions_total=self.evicted,
+                      expired_total=self.expired,pcap_stats=self.stats,capture_error=self.error)
+            return data,meta
+
+class Capture:
+    def __init__(self, lib, name, expression, window):
+        self.lib=lib; self.window=window; self.handle=None; self.thread=None
+        err=C.create_string_buffer(256)
+        h=lib.pcap_create(os.fsencode(name),err)
+        if not h: raise RuntimeError(f'{name}: {err.value.decode(errors="replace")}')
+        self.handle=h
+        try:
+            for fn,val in [('pcap_set_snaplen',65535),('pcap_set_promisc',0),('pcap_set_timeout',50),
+                           ('pcap_set_buffer_size',2*1024*1024),('pcap_set_immediate_mode',1)]:
+                if getattr(lib,fn)(h,val)!=0: raise RuntimeError(f'{name}: {fn}: {self.err()}')
+            rc=lib.pcap_activate(h)
+            if rc!=0: raise RuntimeError(f'{name}: pcap_activate {rc}: {self.err()}')
+            if lib.pcap_datalink(h)!=1: raise RuntimeError(f'{name}: only Ethernet DLT_EN10MB supported')
+            if lib.pcap_setnonblock(h,1,err)!=0: raise RuntimeError(f'{name}: {err.value.decode(errors="replace")}')
+            if expression:
+                b=Bpf()
+                if lib.pcap_compile(h,C.byref(b),expression.encode(),1,0xffffffff)!=0:
+                    raise RuntimeError(f'{name}: BPF compile: {self.err()}')
+                try:
+                    if lib.pcap_setfilter(h,C.byref(b))!=0: raise RuntimeError(f'{name}: BPF install: {self.err()}')
+                finally: lib.pcap_freecode(C.byref(b))
+        except BaseException:
+            self.close(); raise
+    def err(self):
+        return (self.lib.pcap_geterr(self.handle) or b'').decode(errors='replace')
+    def update_stats(self):
+        s=Stat()
+        with self.window.lock:
+            self.window.stats=({'received':s.recv,'kernel_dropped':s.drop,'interface_dropped':s.ifdrop}
+                               if self.lib.pcap_stats(self.handle,C.byref(s))==0 else None)
+    def start(self, stop):
+        self.thread=threading.Thread(target=self.read,args=(stop,),name=self.window.name)
+        self.thread.start()
+    def read(self, stop):
+        head=C.POINTER(Header)(); data=C.POINTER(C.c_ubyte)(); next_stats=0
+        try:
+            while not stop.is_set():
+                if time.monotonic()>=next_stats:
+                    self.update_stats(); next_stats=time.monotonic()+.25
+                rc=self.lib.pcap_next_ex(self.handle,C.byref(head),C.byref(data))
+                if rc==0: stop.wait(.005); continue
+                if rc!=1: raise RuntimeError(f'pcap_next_ex {rc}: {self.err()}')
+                h=head.contents
+                if h.caplen>65535 or h.caplen>h.wirelen: raise RuntimeError('invalid libpcap record')
+                rec=struct.pack('<IIII',h.sec & 0xffffffff,h.usec,h.caplen,h.wirelen)+C.string_at(data,h.caplen)
+                self.window.append(time.monotonic(),rec)
+        except Exception as e:
+            with self.window.lock: self.window.error=str(e)
+            stop.set()
+        finally: self.update_stats()
+    def close(self):
+        if self.handle: self.lib.pcap_close(self.handle); self.handle=None
+
+PCAP_HEADER=struct.pack('<IHHIIII',0xa1b2c3d4,2,4,0,0,65535,1)
+def correlate(binary, windows, now, temp, timeout):
+    """Capture instantaneous rolling snapshots; no protocol parsing here."""
+    paths=[]; metadata=[]
+    # Freeze packet ingestion for the short snapshot copy, not while writing or matching.
+    for w in windows: w.lock.acquire()
+    try:
+        # all windows use a common monotonic cut; expire and copy under lock
+        now=max(now,time.monotonic())
+        for w in windows:
+            w.expire(now)
+            rows=[data for ts,data in w.rows if ts<=now]
+            metadata.append(dict(interface=w.name,observed_total=w.total,window_packets=len(rows),
+                window_record_bytes=sum(map(len,rows)),capacity_evictions_total=w.evicted,expired_total=w.expired,
+                pcap_stats=w.stats,capture_error=w.error))
+            paths.append(rows)
+    finally:
+        for w in reversed(windows): w.lock.release()
+    files=[]
+    for i,rows in enumerate(paths):
+        p=Path(temp)/f'{i}.pcap'
+        with p.open('wb') as f:
+            f.write(PCAP_HEADER); f.writelines(rows)
+        files.append(str(p))
+    result=subprocess.run([str(binary),*files],capture_output=True,check=True,timeout=timeout)
+    reports=json.loads(result.stdout)
+    if isinstance(reports,dict): reports=[reports]
+    if len(reports)!=len(windows)-1: raise RuntimeError('unexpected Blood report count')
+    return metadata,reports
+
+def render(report):
+    out=['BloodTrace LIVE | rolling observations, not proof of packet loss',
+         f"Window {report['window_seconds']}s | elapsed {report['elapsed_seconds']:.1f}s | frame {report['sequence']}"]
+    for x in report['interfaces']:
+        stats=x['pcap_stats']
+        loss='unknown' if stats is None else f"kernel={stats['kernel_dropped']} interface={stats['interface_dropped']}"
+        out.append(f"{x['interface']!r}: {x['window_packets']} in window | {x['observed_total']} total | {x['window_pps']:.1f} pkt/s (window avg) | cap evictions={x['capacity_evictions_total']} | pcap drops: {loss}")
+    for i,r in enumerate(report['comparisons']):
+        out.append(f"Stage {i+1}: matches={r['unique_matches']} left-only={r['left_only']} right-only={r['right_only']} ambiguous={r['ambiguous_keys']} skipped={r['left_skipped']}/{r['right_skipped']}")
+        out.append(f"  TTL/Hop={r['ttl_changed']} VLAN={r['vlan_changed']} tunnel={r['tunnel_changed']} MPLS={r['mpls_changed']} MPLS TTL={r['mpls_ttl_changed']} TC={r['mpls_tc_changed']}")
+        for c in r['change_examples'][:4]:
+            out.append(f"    #{c['left_packet']} -> #{c['right_packet']} IPv{c['ip_version']} "
+                       f"TTL {c['left_ttl']}->{c['right_ttl']} VLAN {c['left_vlan']}->{c['right_vlan']}")
+            if c['left_mpls_labels'] or c['right_mpls_labels']:
+                out.append(f"      MPLS {c['left_mpls_labels']} -> {c['right_mpls_labels']} | TTL {c['left_mpls_ttls']} -> {c['right_mpls_ttls']} | TC {c['left_mpls_tc']} -> {c['right_mpls_tc']}")
+            if c['left_tunnel']!='none' or c['right_tunnel']!='none':
+                out.append(f"      Tunnel {c['left_tunnel']}:{c['left_vni']} -> {c['right_tunnel']}:{c['right_vni']}")
+    out.append('Ctrl-C to exit; window edges, duplicate traffic, capture loss can cause gaps.')
+    return '\n'.join(out)
+
+def parse_args(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.3.0')
+    p.add_argument('--iface',action='append',required=True,help='Ordered Ethernet interface (2–8)')
+    p.add_argument('--filter',default='',help='libpcap BPF expression (same for every interface)')
+    p.add_argument('--window',type=float,default=5)
+    p.add_argument('--refresh',type=float,default=1)
+    p.add_argument('--duration',type=float,default=0,help='Seconds; 0 runs until Ctrl-C')
+    p.add_argument('--max-packets',type=int,default=20000)
+    p.add_argument('--max-bytes',type=int,default=4*1024*1024,help='Per-window PCAP record bytes')
+    p.add_argument('--binary',type=Path,default=Path(__file__).resolve().parent.parent/'bloodtrace')
+    g=p.add_mutually_exclusive_group(); g.add_argument('--tui',action='store_true'); g.add_argument('--json',action='store_true')
+    p.add_argument('--allow-root',action='store_true',help='Explicit opt-in when already root without sudo user (lab only)')
+    a=p.parse_args(argv)
+    if not (2<=len(a.iface)<=8 and len(set(a.iface))==len(a.iface)): p.error('2–8 distinct interfaces required')
+    if not (1<=a.window<=60 and .2<=a.refresh<=min(10,a.window) and 0<=a.duration<=86400): p.error('invalid time bounds')
+    if not (1<=a.max_packets<=50000 and 65551<=a.max_bytes<=16*1024*1024): p.error('invalid resource bounds')
+    if not a.binary.is_file() or not os.access(a.binary,os.X_OK): p.error('BloodTrace executable missing; use --binary')
+    a.binary=a.binary.resolve()
+    return a
+
+def drop_privileges(a):
+    if os.geteuid()!=0: return
+    uid=int(os.environ.get('SUDO_UID','0')); gid=int(os.environ.get('SUDO_GID','0'))
+    if uid>0 and gid>=0:
+        os.setgroups([]); os.setgid(gid); os.setuid(uid)
+        if os.geteuid()!=uid: raise RuntimeError('privilege drop failed')
+    elif not a.allow_root: raise RuntimeError('root without sudo user: use non-root capture permissions or --allow-root on disposable lab')
+
+def main(argv=None):
+    a=parse_args(argv); stop=threading.Event(); captures=[]
+    windows=[Window(name,a.window,a.max_packets,a.max_bytes) for name in a.iface]
+    signal.signal(signal.SIGTERM,lambda *_:stop.set())
+    signal.signal(signal.SIGINT,lambda *_:stop.set())
+    try:
+        if os.geteuid()==0 and not a.allow_root and int(os.environ.get('SUDO_UID','0'))<=0:
+            raise RuntimeError('root without sudo user: use --allow-root only on a disposable lab')
+        lib=pcap_library()
+        for w in windows: captures.append(Capture(lib,w.name,a.filter,w))
+        drop_privileges(a)
+        for c in captures: c.start(stop)
+        start=time.monotonic(); seq=0; prev=start
+        print('BloodTrace LIVE ready',file=sys.stderr,flush=True)
+        with tempfile.TemporaryDirectory(prefix='bloodtrace-live-') as tmp:
+            while True:
+                deadline=min(prev+a.refresh,start+a.duration) if a.duration else prev+a.refresh
+                stop.wait(max(0,deadline-time.monotonic()))
+                now=time.monotonic()
+                meta,reports=correlate(a.binary,windows,now,tmp,max(5,a.refresh*3))
+                seq+=1
+                for x in meta: x['window_pps']=round(x['window_packets']/min(a.window,max(now-start,.001)),2)
+                report=dict(sequence=seq,effective_uid=os.geteuid(),window_seconds=a.window,elapsed_seconds=round(now-start,3),
+                    interfaces=meta,comparisons=reports,warning='Unmatched observations are not proof of a drop; window boundaries and capture loss apply.')
+                if a.tui or (not a.json and sys.stdout.isatty()):
+                    print(('\x1b[2J\x1b[H' if sys.stdout.isatty() else '')+render(report),flush=True)
+                else: print(json.dumps(report,separators=(',',':')),flush=True)
+                if any(x['capture_error'] for x in meta): return 1
+                if stop.is_set() or (a.duration and now-start>=a.duration): break
+                prev=now
+        return 0
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError) as e:
+        print(f'BloodTrace LIVE: {e}',file=sys.stderr); return 1
+    finally:
+        stop.set()
+        for c in captures:
+            if c.thread: c.thread.join()
+            c.close()
+
+if __name__=='__main__': sys.exit(main())
