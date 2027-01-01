@@ -1,0 +1,316 @@
+namespace bloodtrace
+
+// A separate read-only dissector: correlation identity and legacy behavior stay unchanged.
+@derive(std.Json)
+pub struct PacketView {
+    pub number: u64
+    pub sec: u64
+    pub fraction: u64
+    pub nano: bool
+    pub captured: u64
+    pub wire: u64
+    pub status: str
+    pub layers: Vec<str>
+    pub ethertype: u64
+    pub src_mac: str
+    pub dst_mac: str
+    pub src: str
+    pub dst: str
+    pub ip_version: u64
+    pub ip_protocol: u64
+    pub ttl: u64
+    pub sport: u64
+    pub dport: u64
+    pub has_ports: bool
+    pub tcp_flags: u64
+    pub tcp_seq: u64
+    pub tcp_ack: u64
+    pub icmp_type: u64
+    pub icmp_code: u64
+    pub vlans: Vec<u64>
+    pub mpls_labels: Vec<u64>
+    pub mpls_ttls: Vec<u64>
+    pub mpls_tc: Vec<u64>
+    pub tunnel: str
+    pub vni: u64
+    pub outer_src: str
+    pub outer_dst: str
+    pub transport: str
+    pub app_hint: str
+    pub dns_id: u64
+    pub dns_flags: u64
+    pub dns_questions: u64
+    pub dns_header: bool
+}
+
+priv fn ins16(b: [u8], i: u64) -> u64 {
+    b[i].to_u64()*256+b[i+1].to_u64()
+}
+priv fn ins32(b: [u8], i: u64, little: bool) -> u64 {
+    if little {
+        b[i].to_u64()+b[i+1].to_u64()*256+b[i+2].to_u64()*65536+b[i+3].to_u64()*16777216
+    } else {
+        b[i].to_u64()*16777216+b[i+1].to_u64()*65536+b[i+2].to_u64()*256+b[i+3].to_u64()
+    }
+}
+priv fn ip4_text(b: [u8], i: u64) -> str {
+    "${b[i]}.${b[i+1]}.${b[i+2]}.${b[i+3]}"
+}
+priv fn ip6_text(b: [u8], i: u64) -> str {
+    let out = ""
+    for n in 0..8 {
+        if n != 0 { out.push(":") }
+        out.push(std.enc.hex_str(b[i+n*2..i+n*2+2]))
+    }
+    out
+}
+priv fn mac_text(b: [u8], i: u64) -> str {
+    let out = ""
+    for n in 0..6 {
+        if n != 0 { out.push(":") }
+        out.push(std.enc.hex_str(b[i+n..i+n+1]))
+    }
+    out
+}
+priv fn port_hint(s: u64, d: u64, udp: bool) -> str {
+    if s == 53 || d == 53 { return "DNS (port hint)" }
+    if udp {
+        if s == 67 || d == 67 || s == 68 || d == 68 { return "DHCPv4 (port hint)" }
+        if s == 546 || d == 546 || s == 547 || d == 547 { return "DHCPv6 (port hint)" }
+        if s == 443 || d == 443 { return "QUIC (port hint)" }
+        if s == 3784 || d == 3784 || s == 4784 || d == 4784 { return "BFD (port hint)" }
+        if s == 646 || d == 646 { return "LDP (port hint)" }
+        if s == 123 || d == 123 { return "NTP (port hint)" }
+        if s == 5353 || d == 5353 { return "mDNS (port hint)" }
+    } else {
+        if s == 80 || d == 80 || s == 8080 || d == 8080 { return "HTTP (port hint)" }
+        if s == 443 || d == 443 { return "TLS (port hint)" }
+        if s == 22 || d == 22 { return "SSH (port hint)" }
+        if s == 179 || d == 179 { return "BGP (port hint)" }
+        if s == 646 || d == 646 { return "LDP (port hint)" }
+    }
+    ""
+}
+priv fn inspect_frame(b: [u8], number: u64, sec: u64, fraction: u64, nano: bool, wire: u64) -> PacketView {
+    let p = PacketView { number:number,sec:sec,fraction:fraction,nano:nano,captured:b.len(),wire:wire,status:"ok",layers:[],ethertype:0,src_mac:"",dst_mac:"",src:"",dst:"",ip_version:0,ip_protocol:0,ttl:0,sport:0,dport:0,has_ports:false,tcp_flags:0,tcp_seq:0,tcp_ack:0,icmp_type:0,icmp_code:0,vlans:[],mpls_labels:[],mpls_ttls:[],mpls_tc:[],tunnel:"",vni:0,outer_src:"",outer_dst:"",transport:"unknown",app_hint:"",dns_id:0,dns_flags:0,dns_questions:0,dns_header:false }
+    if b.len() < wire { p.status = "truncated capture" }
+    let offset: u64 = 0
+    let limit = b.len()
+    // At most one inner Ethernet decapsulation. No unbounded recursion.
+    for depth in 0..2 {
+        if limit < offset+14 { p.status = "truncated Ethernet"; return p }
+        p.layers.push("Ethernet")
+        p.dst_mac = mac_text(b,offset)
+        p.src_mac = mac_text(b,offset+6)
+        let eth = ins16(b,offset+12)
+        offset += 14
+        let tags: u64 = 0
+        while eth == 33024 || eth == 34984 {
+            if tags == 4 { p.status = "VLAN depth limit"; return p }
+            if limit < offset+4 { p.status = "truncated VLAN"; return p }
+            p.layers.push("VLAN")
+            p.vlans.push(ins16(b,offset)%4096)
+            eth=ins16(b,offset+2)
+            offset+=4
+            tags+=1
+        }
+        p.ethertype=eth
+        if eth == 34887 || eth == 34888 {
+            p.layers.push("MPLS")
+            let bottom = false
+            let count: u64 = 0
+            while !bottom {
+                if count==16 { p.status="MPLS depth limit"; return p }
+                if limit<offset+4 { p.status="truncated MPLS"; return p }
+                let w=ins32(b,offset,false)
+                p.mpls_labels.push(w/4096)
+                p.mpls_ttls.push(w%256)
+                p.mpls_tc.push((w/512)%8)
+                bottom=(w/256)%2==1
+                offset+=4
+                count+=1
+            }
+            if limit<=offset { p.status="truncated MPLS payload"; return p }
+            if b[offset]/16==4 { eth=2048 } else if b[offset]/16==6 { eth=34525 } else { p.status="unknown MPLS payload"; return p }
+        }
+        if eth==2054 {
+            p.layers.push("ARP")
+            p.transport="ARP"
+            if limit<offset+8 { p.status="truncated ARP"; return p }
+            if ins16(b,offset)==1 && ins16(b,offset+2)==2048 && b[offset+4]==6 && b[offset+5]==4 {
+                if limit<offset+28 { p.status="truncated ARP"; return p }
+                p.src=ip4_text(b,offset+14)
+                p.dst=ip4_text(b,offset+24)
+            } else { p.status="unsupported ARP address format" }
+            return p
+        }
+        if eth==35020 { p.layers.push("LLDP"); p.transport="LLDP"; p.status="identified EtherType only"; return p }
+        if eth<=1500 && limit>=offset+3 && b[offset]==254 && b[offset+1]==254 && b[offset+2]==3 {
+            p.layers.push("IS-IS LLC"); p.transport="IS-IS"; p.status="LLC signature only"; return p
+        }
+        let proto: u64 = 0
+        if eth==2048 {
+            p.layers.push("IPv4")
+            if limit<offset+20 || b[offset]/16!=4 { p.status="invalid IPv4 header"; return p }
+            let ihl=(b[offset]%16).to_u64()*4
+            let total=ins16(b,offset+2)
+            if ihl<20 || total<ihl || limit<offset+total { p.status="invalid/truncated IPv4 length"; return p }
+            p.ip_version=4
+            p.ttl=b[offset+8].to_u64()
+            proto=b[offset+9].to_u64()
+            p.ip_protocol=proto
+            p.src=ip4_text(b,offset+12)
+            p.dst=ip4_text(b,offset+16)
+            if ins16(b,offset+6)%16384!=0 { p.status="IPv4 fragment (not reassembled)"; return p }
+            limit=offset+total
+            offset+=ihl
+        } else if eth==34525 {
+            p.layers.push("IPv6")
+            if limit<offset+40 || b[offset]/16!=6 { p.status="invalid IPv6 header"; return p }
+            let payload=ins16(b,offset+4)
+            if payload==0 || limit<offset+40+payload { p.status="invalid/truncated IPv6 length or jumbogram"; return p }
+            p.ip_version=6
+            p.ttl=b[offset+7].to_u64()
+            proto=b[offset+6].to_u64()
+            p.ip_protocol=proto
+            p.src=ip6_text(b,offset+8)
+            p.dst=ip6_text(b,offset+24)
+            limit=offset+40+payload
+            offset+=40
+            let exts: u64 = 0
+            while proto==0 || proto==43 || proto==60 {
+                if exts==8 || limit<offset+2 { p.status="IPv6 extension limit/truncation"; return p }
+                let n=(b[offset+1].to_u64()+1)*8
+                if limit<offset+n { p.status="truncated IPv6 extension"; return p }
+                p.layers.push("IPv6 extension ${proto}")
+                proto=b[offset].to_u64()
+                offset+=n
+                exts+=1
+            }
+            p.ip_protocol=proto
+            if proto==44 { p.status="IPv6 fragment (not reassembled)"; return p }
+        } else {
+            p.status="unknown EtherType"
+            return p
+        }
+        let size=limit-offset
+        if proto==6 {
+            p.layers.push("TCP")
+            p.transport="TCP"
+            if size<20 { p.status="truncated TCP"; return p }
+            let h=(b[offset+12]/16).to_u64()*4
+            if h<20 || h>size { p.status="invalid TCP data offset"; return p }
+            p.sport=ins16(b,offset)
+            p.dport=ins16(b,offset+2)
+            p.has_ports=true
+            p.tcp_seq=ins32(b,offset+4,false)
+            p.tcp_ack=ins32(b,offset+8,false)
+            p.tcp_flags=(b[offset+12]%2).to_u64()*256+b[offset+13].to_u64()
+            p.app_hint=port_hint(p.sport,p.dport,false)
+            return p
+        }
+        if proto==17 {
+            p.layers.push("UDP")
+            p.transport="UDP"
+            if size<8 || ins16(b,offset+4)<8 || ins16(b,offset+4)>size { p.status="invalid/truncated UDP"; return p }
+            p.sport=ins16(b,offset)
+            p.dport=ins16(b,offset+2)
+            p.has_ports=true
+            p.app_hint=port_hint(p.sport,p.dport,true)
+            limit=offset+ins16(b,offset+4)
+            offset+=8
+            if (p.sport==53 || p.dport==53 || p.sport==5353 || p.dport==5353) && limit>=offset+12 {
+                p.dns_id=ins16(b,offset)
+                p.dns_flags=ins16(b,offset+2)
+                p.dns_questions=ins16(b,offset+4)
+                p.dns_header=true
+            }
+            if depth==0 && (p.dport==4789 || p.dport==6081) {
+                if limit<offset+8 { p.status="truncated tunnel"; return p }
+                let n: u64=8
+                if p.dport==4789 {
+                    if b[offset]!=8 { p.status="unsupported VXLAN flags"; return p }
+                    p.tunnel="VXLAN"
+                } else {
+                    n=8+(b[offset]%64).to_u64()*4
+                    if b[offset]/64!=0 || ins16(b,offset+2)!=25944 || limit<offset+n { p.status="unsupported/truncated GENEVE"; return p }
+                    p.tunnel="GENEVE"
+                }
+                p.layers.push(p.tunnel.clone())
+                p.vni=b[offset+4].to_u64()*65536+b[offset+5].to_u64()*256+b[offset+6].to_u64()
+                p.outer_src=p.src.clone()
+                p.outer_dst=p.dst.clone()
+                // Clear fields that must describe the inner frame, not the outer.
+                p.src=""; p.dst=""; p.ip_version=0; p.ip_protocol=0; p.ttl=0; p.sport=0; p.dport=0; p.has_ports=false; p.transport="unknown"; p.app_hint=""; p.dns_header=false
+                offset+=n
+                continue
+            }
+            return p
+        }
+        if proto==1 || proto==58 {
+            p.transport=if proto==1 { "ICMP" } else { "ICMPv6" }
+            p.layers.push(p.transport.clone())
+            if size<4 { p.status="truncated ICMP"; return p }
+            p.icmp_type=b[offset].to_u64()
+            p.icmp_code=b[offset+1].to_u64()
+            return p
+        }
+        if proto==132 {
+            p.transport="SCTP"; p.layers.push("SCTP")
+            if size<12 { p.status="truncated SCTP"; return p }
+            p.sport=ins16(b,offset); p.dport=ins16(b,offset+2); p.has_ports=true
+            return p
+        }
+        if proto==47 { p.transport="GRE"; p.layers.push("GRE"); p.status="IP protocol identification only"; return p }
+        if proto==89 { p.transport="OSPF"; p.layers.push("OSPF"); p.status="IP protocol identification only"; return p }
+        if proto==50 { p.transport="ESP"; p.layers.push("ESP"); p.status="encrypted"; return p }
+        if proto==51 { p.transport="AH"; p.layers.push("AH"); p.status="IP protocol identification only"; return p }
+        p.status="unknown/unsupported IP protocol"
+        return p
+    }
+    p.status="tunnel depth limit"
+    p
+}
+
+pub fn inspect_pcap(data: [u8]) -> Vec<PacketView> fails { ParseError } {
+    if data.len()<24 { fail .InvalidCapture }
+    let magic=ins32(data,0,false)
+    let little=magic==3569595041 || magic==1295823521
+    if !little && magic!=2712847316 && magic!=2712812621 { fail .InvalidCapture }
+    let nano=magic==1295823521 || magic==2712812621
+    if (little && ins32(data,4,true)!=262146) || (!little && ins32(data,4,false)!=131076) { fail .InvalidCapture }
+    if ins32(data,20,little)!=1 { fail .UnsupportedLink }
+    let snap=ins32(data,16,little)
+    if snap==0 || snap>16777216 { fail .InvalidCapture }
+    let pos:u64=24
+    let rows:Vec<PacketView>=[]
+    while pos<data.len() {
+        if data.len()-pos<16 { fail .InvalidCapture }
+        let sec=ins32(data,pos,little)
+        let fraction=ins32(data,pos+4,little)
+        let n=ins32(data,pos+8,little)
+        let wire=ins32(data,pos+12,little)
+        pos+=16
+        if n>data.len()-pos || n>snap || n>wire { fail .InvalidCapture }
+        if rows.len()==4096 { fail .ResourceLimit }
+        rows.push(inspect_frame(data[pos..pos+n],rows.len()+1,sec,fraction,nano,wire))
+        pos+=n
+    }
+    rows
+}
+
+test "inspector empty and short PCAP" {
+    let b = std.enc.hex_decode_vec("d4c3b2a1020004000000000000000000ffff000001000000")?
+    assert inspect_pcap(b.view_of())?.len()==0
+    let r = try inspect_pcap([0,1,2])
+    assert r.is_err()
+}
+
+test "inspector unknown Ethernet and truncated Ethernet" {
+    let b = std.enc.hex_decode_vec("0000000000000000000000001234")?
+    let p = inspect_frame(b.view_of(),1,0,0,false,14)
+    assert p.status=="unknown EtherType"
+    assert p.ethertype==4660
+    let q=inspect_frame([0,1,2],1,0,0,false,14)
+    assert q.status=="truncated Ethernet"
+}

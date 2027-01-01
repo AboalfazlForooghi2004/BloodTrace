@@ -27,9 +27,10 @@ ip netns exec "$A" python3 - <<'PY'
 import socket,time
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.sendto(b'warm',('198.51.100.1',9011)); time.sleep(.3)
 PY
-for mode in immediate buffered buffered immediate; do
+for mode in immediate buffered buffered immediate inspector; do
   i=${i:-0}; i=$((i+1)); prefix="$OUT/$i-$mode"
   flags=(--buffer-mib 8); [[ $mode != immediate ]] || flags=(--buffer-mib 2 --immediate)
+  [[ $mode != inspector ]] || flags+=(--analyze --sample-limit 512)
   ip netns exec "$R" python3 "$ROOT/live/bloodtrace-live" --binary "$BIN" --iface r0 --iface r1 --filter 'udp and dst port 9010' --window 10 --refresh .5 --duration 5 --json --allow-root "${flags[@]}" >"$prefix.jsonl" 2>"$prefix.log" &
   pid=$!
   for j in {1..100}; do grep -q 'LIVE ready' "$prefix.log" && break; kill -0 "$pid"; sleep .05; done
@@ -63,8 +64,8 @@ for f in sorted(p.glob('*.jsonl')):
         capacity_evictions=[x['capacity_evictions_total'] for x in r['interfaces']],
         matches=c['unique_matches'],cpu_percent_one_core=round(100*(u['self_cpu_seconds']+u['child_cpu_seconds'])/elapsed,2),
         self_peak_rss_kib=u['self_peak_rss_kib'],largest_child_peak_rss_kib=u['child_peak_rss_kib']))
-assert len(results)==4
-out=dict(scope='four sequential isolated IPv4 runs; 4000 UDP sends at target 2000/s; no physical-NIC or saturation claim; child RSS is largest child, not aggregate',results=results)
+assert len(results)==5
+out=dict(scope='five sequential isolated IPv4 runs; 4000 UDP sends at target 2000/s; no physical-NIC or saturation claim; child RSS is largest child, not aggregate',results=results)
 (p/'summary.json').write_text(json.dumps(out,indent=2))
 print(json.dumps(out)); print('PASS benchmark produced CPU/RSS/PPS/loss measurements')
 PY

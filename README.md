@@ -66,3 +66,7 @@ See [BENCHMARK.md](BENCHMARK.md) for actual comparative results, limitations and
 Experimental, not production-ready. Up to 64 MiB, 250,000 records per input and 2–16 capture points. Reads files in full, not streaming. Adjacent comparisons are not a globally correlated timeline. Use same flow domain; unrelated tenants with identical inner addresses and content may falsely correlate. No PCAPNG, SLL, ICMP/ICMPv6, reassembly, NAT, timestamps for correlation, SRv6/Routing extension headers, IPv6 fragments/AH/ESP/jumbograms, MPLS entropy/other reserved labels or pseudowires, MPLS outside an outer UDP tunnel combination, nested tunnels, offload normalization, VRF/control-plane attribution, or capture-loss accounting. Do not treat this as proof of packet drop or root cause. No security audit.
 
 Licensed under Apache-2.0.
+
+## v0.5 experimental packet inspector
+
+See [INSPECTOR.md](INSPECTOR.md) for live packet views, display filters, PCAP export and shell completions.
