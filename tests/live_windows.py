@@ -1,6 +1,6 @@
 """Replay fixture PCAP records into the actual rolling capture adapter and native Blood core."""
 import importlib.machinery, importlib.util, json, pathlib, struct, sys, tempfile, time, statistics
-from fixtures import generate,F
+from fixtures import generate,F,packet
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 loader=importlib.machinery.SourceFileLoader('live',str(ROOT/'live/bloodtrace-live'))
 spec=importlib.util.spec_from_loader(loader.name,loader); live=importlib.util.module_from_spec(spec); loader.exec_module(live)
@@ -56,3 +56,21 @@ with tempfile.TemporaryDirectory() as d:
         t=time.monotonic(); m,r=live.correlate(BIN,ws,t,d,5); times.append((time.monotonic()-t)*1000)
         assert r[0]['left_packets']==6000 and r[0]['ambiguous_keys']==6
     print(json.dumps(dict(workload='2 x 6000 repeated synthetic records, 6 ambiguous keys',runs=10,wall_ms=times,median_ms=statistics.median(times),max_ms=max(times),scope='snapshot write, Blood process and JSON; no live throughput claim')))
+
+# Unique-key workload with distinct payloads; changed TTL; separate measurements.
+now=time.monotonic()
+def make_records(ttl):
+    for i in range(6000):
+        b=packet(i,ttl=ttl)
+        yield struct.pack('<IIII',1700000000,i,len(b),len(b))+b
+ws=[window('a',make_records(64),now),window('b',make_records(63),now)]
+with tempfile.TemporaryDirectory() as d:
+    times=[]
+    for _ in range(10):
+        t=time.monotonic(); m,r=live.correlate(BIN,ws,t,d,5); times.append((time.monotonic()-t)*1000)
+        assert r[0]['unique_matches']==6000 and r[0]['ttl_changed']==6000
+    for x in m: x['window_pps']=1200
+    rendered=live.render(dict(window_seconds=5,elapsed_seconds=5,sequence=1,interfaces=m,comparisons=r))
+    assert 'matches=6000' in rendered and 'TTL 64->63' in rendered
+    print('PASS live TUI text rendering')
+    print(json.dumps(dict(workload='2 x 6000 unique synthetic records, modified TTL',runs=10,wall_ms=times,median_ms=statistics.median(times),max_ms=max(times),scope='snapshot write, Blood process and JSON; no live throughput claim')))

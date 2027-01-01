@@ -41,3 +41,17 @@ jobs:
             evidence/live-ci/
             /tmp/live-window-tests.txt
           if-no-files-found: warn
+      - name: Package verified experimental build
+        run: |
+          mkdir -p /tmp/live-pack/bloodtrace dist
+          git archive HEAD | tar -xf - -C /tmp/live-pack/bloodtrace
+          cp bloodtrace /tmp/live-pack/bloodtrace/
+          cp -r fixtures /tmp/live-pack/bloodtrace/
+          (cd /tmp/live-pack/bloodtrace && sha256sum bloodtrace live/bloodtrace-live > evidence/build.sha256)
+          tar -czf dist/BloodTrace-v0.3.0-linux-x86_64.tar.gz -C /tmp/live-pack bloodtrace
+          (cd dist && sha256sum BloodTrace-v0.3.0-linux-x86_64.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodTrace-v0.3.0-linux-x86_64
+          path: dist/
+          if-no-files-found: error

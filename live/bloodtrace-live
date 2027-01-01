@@ -165,11 +165,19 @@ def render(report):
     for i,r in enumerate(report['comparisons']):
         out.append(f"Stage {i+1}: matches={r['unique_matches']} left-only={r['left_only']} right-only={r['right_only']} ambiguous={r['ambiguous_keys']} skipped={r['left_skipped']}/{r['right_skipped']}")
         out.append(f"  TTL/Hop={r['ttl_changed']} VLAN={r['vlan_changed']} tunnel={r['tunnel_changed']} MPLS={r['mpls_changed']} MPLS TTL={r['mpls_ttl_changed']} TC={r['mpls_tc_changed']}")
+        for c in r['change_examples'][:4]:
+            out.append(f"    #{c['left_packet']} -> #{c['right_packet']} IPv{c['ip_version']} "
+                       f"TTL {c['left_ttl']}->{c['right_ttl']} VLAN {c['left_vlan']}->{c['right_vlan']}")
+            if c['left_mpls_labels'] or c['right_mpls_labels']:
+                out.append(f"      MPLS {c['left_mpls_labels']} -> {c['right_mpls_labels']} | TTL {c['left_mpls_ttls']} -> {c['right_mpls_ttls']} | TC {c['left_mpls_tc']} -> {c['right_mpls_tc']}")
+            if c['left_tunnel']!='none' or c['right_tunnel']!='none':
+                out.append(f"      Tunnel {c['left_tunnel']}:{c['left_vni']} -> {c['right_tunnel']}:{c['right_vni']}")
     out.append('Ctrl-C to exit; window edges, duplicate traffic, capture loss can cause gaps.')
     return '\n'.join(out)
 
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.3.0')
     p.add_argument('--iface',action='append',required=True,help='Ordered Ethernet interface (2–8)')
     p.add_argument('--filter',default='',help='libpcap BPF expression (same for every interface)')
     p.add_argument('--window',type=float,default=5)
