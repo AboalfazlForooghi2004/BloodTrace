@@ -2,7 +2,7 @@
 
 **Trace packet observations across your network — offline, in Blood.**
 
-Experimental v0.2.0, built with Blood 0.0.30. Compare captures on successive interfaces of an underlay or overlay to find unmatched observations and changes to TTL/Hop Limit, VLAN, tunnels and MPLS labels. No capture permissions are required for analysis.
+Experimental v0.3.0, built with Blood 0.0.30. Compare captures on successive interfaces of an underlay or overlay to find unmatched observations and changes to TTL/Hop Limit, VLAN, tunnels and MPLS labels. No capture permissions are required for analysis.
 
 ```sh
 python3 tests/fixtures.py
@@ -13,6 +13,10 @@ python3 tests/fixtures.py
 ```
 
 In the TUI use `n/p` to change observation points, `d/u` to page through examples, and `q` to exit (press Enter). The terminal clears between views on a TTY. JSON is the default: an object for two captures, an array of adjacent comparisons for more. `--table` is noninteractive and displays the first page of each stage.
+
+## Live capture (experimental)
+
+See [LIVE.md](LIVE.md) for Linux libpcap multi-interface rolling-window correlation, BPF, capture statistics, limits, and real lab instructions. Protocol decoding and matching remain in Blood; capture orchestration uses Python. The offline CLI is unchanged.
 
 ## Features and supported scope
 
