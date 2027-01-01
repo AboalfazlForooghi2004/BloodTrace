@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Unified BloodTrace command; the native executable still handles all correlation."""
+import argparse, json, os, pwd, re, stat, subprocess, sys
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent.parent
+CORE=ROOT/'bloodtrace'
+LIVE=ROOT/'live/bloodtrace-live'
+VERSION='0.4.0'
+
+def interfaces():
+    result=[]
+    for p in sorted(Path('/sys/class/net').glob('*')):
+        try:
+            flags=int((p/'flags').read_text().strip(),16)
+            result.append(dict(name=p.name,up=bool(flags&1),state=(p/'operstate').read_text().strip(),
+                               mtu=int((p/'mtu').read_text())))
+        except (OSError,ValueError): continue
+    return result
+
+def show_interfaces(rows=None):
+    rows=interfaces() if rows is None else rows
+    print(f"{'INTERFACE':<18} {'ADMIN':<7} {'LINK':<14} MTU")
+    for r in rows: print(f"{r['name']!r:<18} {('UP' if r['up'] else 'DOWN'):<7} {r['state']:<14} {r['mtu']}")
+    return rows
+
+def wizard():
+    if not sys.stdin.isatty(): raise ValueError('interactive selection requires a terminal; provide interface names')
+    rows=[x for x in interfaces() if x['up']]
+    if not rows: raise ValueError('no UP interfaces found')
+    print('BloodTrace | Select 1–8 capture interfaces in observation order')
+    for i,r in enumerate(rows,1): print(f"  {i:2}  {r['name']!r}  ({r['state']}, MTU {r['mtu']})")
+    chosen=input('Interface numbers (e.g. 1 2; one = monitor): ').split()
+    if not chosen: raise ValueError('no interfaces selected')
+    indices=[int(x) for x in chosen]
+    if any(i<1 or i>len(rows) for i in indices): raise ValueError('interface number out of range')
+    if len(set(indices))!=len(indices) or len(indices)>8: raise ValueError('choose 1–8 distinct interfaces')
+    f=input('BPF filter [tcp or udp] (enter "all" for all traffic): ').strip()
+    return [rows[i-1]['name'] for i in indices], ('' if f=='all' else f or 'tcp or udp')
+
+def profile_dir():
+    # Use caller's home under sudo, never trust a root-supplied arbitrary config path.
+    uid=int(os.environ.get('SUDO_UID',os.getuid())) if os.geteuid()==0 else os.getuid()
+    return Path(pwd.getpwuid(uid).pw_dir)/'.bloodtrace-profiles',uid
+
+def profile_name(name):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}',name): raise ValueError('invalid profile name')
+    return name+'.json'
+
+def get_profile(name):
+    directory,uid=profile_dir()
+    # Read user-owned data without following symlinks. No executable paths or shell commands allowed.
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid!=uid: raise ValueError('profile directory owner mismatch')
+        f=os.open(profile_name(name),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        with os.fdopen(f,'r') as stream:
+            s=os.fstat(stream.fileno())
+            if s.st_uid!=uid or not stat.S_ISREG(s.st_mode) or s.st_size>4096: raise ValueError('invalid profile file')
+            p=json.loads(stream.read(4097))
+    finally: os.close(fd)
+    if not isinstance(p,dict) or set(p)!={'interfaces','filter','window','refresh'}: raise ValueError('invalid profile fields')
+    if not isinstance(p['interfaces'],list) or not all(isinstance(x,str) and x and not x.startswith('-') for x in p['interfaces']): raise ValueError('invalid interfaces')
+    if not isinstance(p['filter'],str) or len(p['filter'])>1024 or type(p['window']) not in (int,float) or type(p['refresh']) not in (int,float): raise ValueError('invalid profile settings')
+    return p
+
+def save_profile(a):
+    if os.geteuid()==0 and os.environ.get('SUDO_UID'): raise ValueError('save profiles without sudo')
+    directory,uid=profile_dir(); directory.mkdir(mode=0o700,exist_ok=True)
+    if not 1<=len(a.interfaces)<=8 or len(set(a.interfaces))!=len(a.interfaces): raise ValueError('select 1–8 distinct interfaces')
+    if not (1<=a.window<=60 and .2<=a.refresh<=min(a.window,10)): raise ValueError('invalid time bounds')
+    if len(a.filter)>1024: raise ValueError('filter too long')
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid!=uid: raise ValueError('profile directory owner mismatch')
+        # Exclusive create: no clobber of existing objects, including symlinks.
+        f=os.open(profile_name(a.name),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        with os.fdopen(f,'w') as stream: json.dump(dict(interfaces=a.interfaces,filter=a.filter,window=a.window,refresh=a.refresh),stream)
+    finally: os.close(fd)
+    print(f"Saved profile {a.name!r}. Use: sudo bloodtrace live -p {a.name}")
+
+def main(argv=None):
+    argv=list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] not in ('live','compare','interfaces','doctor','profile','--version','-V','--help','-h'):
+        return subprocess.call([str(CORE),*argv])  # legacy offline flags/files
+    p=argparse.ArgumentParser(prog='bloodtrace',description='Packet path analysis and live monitoring')
+    p.add_argument('--version','-V',action='version',version=f'BloodTrace {VERSION}')
+    sub=p.add_subparsers(dest='cmd')
+    l=sub.add_parser('live',help='live monitor / correlate'); l.add_argument('interfaces',nargs='*')
+    l.add_argument('-f','--filter',default=None); l.add_argument('-w','--window',type=float,default=None); l.add_argument('-r','--refresh',type=float,default=None)
+    l.add_argument('-p','--profile'); l.add_argument('--json',action='store_true'); l.add_argument('--duration',type=float,default=0)
+    l.add_argument('--buffer-mib',type=int,default=8); l.add_argument('--immediate',action='store_true')
+    l.add_argument('--allow-root',action='store_true',help='disposable lab only')
+    c=sub.add_parser('compare',help='offline comparison'); c.add_argument('files',nargs='+'); c.add_argument('--table',action='store_true'); c.add_argument('--tui',action='store_true')
+    i=sub.add_parser('interfaces',help='list interfaces'); i.add_argument('--json',action='store_true')
+    sub.add_parser('doctor',help='check dependencies and privileges')
+    pr=sub.add_parser('profile',help='save/reuse capture settings'); s=pr.add_subparsers(dest='action',required=True)
+    sv=s.add_parser('save'); sv.add_argument('name'); sv.add_argument('interfaces',nargs='+'); sv.add_argument('-f','--filter',default='tcp or udp'); sv.add_argument('-w','--window',type=float,default=10); sv.add_argument('-r','--refresh',type=float,default=1)
+    ls=s.add_parser('list')
+    sh=s.add_parser('show'); sh.add_argument('name')
+    a=p.parse_args(argv or ['live'])
+    try:
+        if a.cmd=='interfaces':
+            if a.json: print(json.dumps(interfaces()))
+            else: show_interfaces()
+        elif a.cmd=='doctor':
+            import ctypes,ctypes.util
+            print(f'BloodTrace {VERSION} | Python {sys.version.split()[0]}')
+            ok=CORE.is_file() and os.access(CORE,os.X_OK)
+            print('Blood engine:', 'OK' if ok else 'MISSING (build or install release)')
+            try: ctypes.CDLL(ctypes.util.find_library('pcap') or 'libpcap.so.0.8'); print('libpcap: OK')
+            except OSError: print('libpcap: MISSING'); ok=False
+            print('Effective UID:',os.geteuid(), '(capture permissions checked by libpcap at startup)')
+            print('Network:', 'Linux' if sys.platform.startswith('linux') else 'unsupported for live capture')
+            show_interfaces(); return 0 if ok and sys.platform.startswith('linux') else 1
+        elif a.cmd=='compare':
+            if a.tui and a.table: raise ValueError('choose --table or --tui')
+            return subprocess.call([str(CORE),*(['--tui'] if a.tui else ['--table'] if a.table else []),*a.files])
+        elif a.cmd=='profile':
+            if a.action=='save': save_profile(a)
+            elif a.action=='show': print(json.dumps(get_profile(a.name),indent=2))
+            else:
+                d,_=profile_dir()
+                for x in sorted(d.glob('*.json')): print(x.stem)
+        elif a.cmd=='live':
+            profile=get_profile(a.profile) if a.profile else {}
+            if a.profile and a.interfaces: raise ValueError('provide interfaces or profile, not both')
+            names=a.interfaces or profile.get('interfaces',[]); f=a.filter if a.filter is not None else profile.get('filter')
+            if not names:
+                if a.json: raise ValueError('JSON mode requires explicit interfaces or profile')
+                names,wizard_filter=wizard(); f=wizard_filter if f is None else f
+            rows={r['name']:r for r in interfaces()}
+            for name in names:
+                if name not in rows: raise ValueError(f'unknown interface {name!r}; run bloodtrace interfaces')
+                if not rows[name]['up']: raise ValueError(f'interface {name!r} is DOWN; select an UP interface (no automatic link changes)')
+            if len(names)==1: print('Single-interface monitor; no packet correlation.',file=sys.stderr)
+            args=[str(LIVE),'--binary',str(CORE),'--window',str(a.window if a.window is not None else profile.get('window',10)),
+                  '--refresh',str(a.refresh if a.refresh is not None else profile.get('refresh',1)),'--duration',str(a.duration),'--buffer-mib',str(a.buffer_mib)]
+            for name in names: args+=['--iface='+name]
+            if f is not None: args+=['--filter='+f]
+            if a.json: args+=['--json']
+            if a.immediate: args+=['--immediate']
+            if a.allow_root: args+=['--allow-root']
+            os.execv(str(LIVE),args)
+        return 0
+    except (ValueError,OSError,EOFError) as e:
+        print(f'BloodTrace: {e}',file=sys.stderr); return 2
+    except KeyboardInterrupt: return 130
+if __name__=='__main__': sys.exit(main())

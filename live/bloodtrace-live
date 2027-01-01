@@ -14,6 +14,10 @@ import sys
 import tempfile
 import threading
 import time
+import resource
+import contextlib
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from dashboard import Dashboard
 
 class Header(C.Structure):
     _fields_ = [('sec', C.c_long), ('usec', C.c_long), ('caplen', C.c_uint32), ('wirelen', C.c_uint32)]
@@ -72,7 +76,7 @@ class Window:
             return data,meta
 
 class Capture:
-    def __init__(self, lib, name, expression, window):
+    def __init__(self, lib, name, expression, window, buffer_mib=8, immediate=False):
         self.lib=lib; self.window=window; self.handle=None; self.thread=None
         err=C.create_string_buffer(256)
         h=lib.pcap_create(os.fsencode(name),err)
@@ -80,10 +84,12 @@ class Capture:
         self.handle=h
         try:
             for fn,val in [('pcap_set_snaplen',65535),('pcap_set_promisc',0),('pcap_set_timeout',50),
-                           ('pcap_set_buffer_size',2*1024*1024),('pcap_set_immediate_mode',1)]:
+                           ('pcap_set_buffer_size',buffer_mib*1024*1024),('pcap_set_immediate_mode',int(immediate))]:
                 if getattr(lib,fn)(h,val)!=0: raise RuntimeError(f'{name}: {fn}: {self.err()}')
             rc=lib.pcap_activate(h)
-            if rc!=0: raise RuntimeError(f'{name}: pcap_activate {rc}: {self.err()}')
+            if rc!=0:
+                hint='; select an UP interface with bloodtrace interfaces' if rc==-9 else '; verify capture permissions (sudo) and interface name'
+                raise RuntimeError(f'{name}: pcap_activate {rc}: {self.err()}{hint}')
             if lib.pcap_datalink(h)!=1: raise RuntimeError(f'{name}: only Ethernet DLT_EN10MB supported')
             if lib.pcap_setnonblock(h,1,err)!=0: raise RuntimeError(f'{name}: {err.value.decode(errors="replace")}')
             if expression:
@@ -143,6 +149,7 @@ def correlate(binary, windows, now, temp, timeout):
             paths.append(rows)
     finally:
         for w in reversed(windows): w.lock.release()
+    if len(windows)==1: return metadata,[]
     files=[]
     for i,rows in enumerate(paths):
         p=Path(temp)/f'{i}.pcap'
@@ -177,21 +184,24 @@ def render(report):
 
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.3.0')
-    p.add_argument('--iface',action='append',required=True,help='Ordered Ethernet interface (2–8)')
+    p.add_argument('--version',action='version',version='BloodTrace LIVE 0.4.0')
+    p.add_argument('--iface',action='append',required=True,help='Ordered Ethernet interface (1–8; one = monitor)')
     p.add_argument('--filter',default='',help='libpcap BPF expression (same for every interface)')
     p.add_argument('--window',type=float,default=5)
     p.add_argument('--refresh',type=float,default=1)
     p.add_argument('--duration',type=float,default=0,help='Seconds; 0 runs until Ctrl-C')
+    p.add_argument('--buffer-mib',type=int,default=8,help='Requested kernel buffer per interface (1–64 MiB)')
+    p.add_argument('--immediate',action='store_true',help='Disable buffered batching (comparison mode)')
     p.add_argument('--max-packets',type=int,default=20000)
     p.add_argument('--max-bytes',type=int,default=4*1024*1024,help='Per-window PCAP record bytes')
     p.add_argument('--binary',type=Path,default=Path(__file__).resolve().parent.parent/'bloodtrace')
     g=p.add_mutually_exclusive_group(); g.add_argument('--tui',action='store_true'); g.add_argument('--json',action='store_true')
     p.add_argument('--allow-root',action='store_true',help='Explicit opt-in when already root without sudo user (lab only)')
     a=p.parse_args(argv)
-    if not (2<=len(a.iface)<=8 and len(set(a.iface))==len(a.iface)): p.error('2–8 distinct interfaces required')
+    if not (1<=len(a.iface)<=8 and len(set(a.iface))==len(a.iface)): p.error('1–8 distinct interfaces required')
     if not (1<=a.window<=60 and .2<=a.refresh<=min(10,a.window) and 0<=a.duration<=86400): p.error('invalid time bounds')
     if not (1<=a.max_packets<=50000 and 65551<=a.max_bytes<=16*1024*1024): p.error('invalid resource bounds')
+    if not 1<=a.buffer_mib<=64: p.error('buffer must be 1–64 MiB')
     if not a.binary.is_file() or not os.access(a.binary,os.X_OK): p.error('BloodTrace executable missing; use --binary')
     a.binary=a.binary.resolve()
     return a
@@ -213,23 +223,27 @@ def main(argv=None):
         if os.geteuid()==0 and not a.allow_root and int(os.environ.get('SUDO_UID','0'))<=0:
             raise RuntimeError('root without sudo user: use --allow-root only on a disposable lab')
         lib=pcap_library()
-        for w in windows: captures.append(Capture(lib,w.name,a.filter,w))
+        for w in windows: captures.append(Capture(lib,w.name,a.filter,w,a.buffer_mib,a.immediate))
         drop_privileges(a)
         for c in captures: c.start(stop)
         start=time.monotonic(); seq=0; prev=start
         print('BloodTrace LIVE ready',file=sys.stderr,flush=True)
-        with tempfile.TemporaryDirectory(prefix='bloodtrace-live-') as tmp:
+        use_tui=a.tui or (not a.json and sys.stdout.isatty())
+        with tempfile.TemporaryDirectory(prefix='bloodtrace-live-') as tmp, (Dashboard() if use_tui else contextlib.nullcontext()) as dashboard:
             while True:
                 deadline=min(prev+a.refresh,start+a.duration) if a.duration else prev+a.refresh
-                stop.wait(max(0,deadline-time.monotonic()))
+                wait=max(0,deadline-time.monotonic())
+                if dashboard: dashboard.wait(stop,wait)
+                else: stop.wait(wait)
                 now=time.monotonic()
                 meta,reports=correlate(a.binary,windows,now,tmp,max(5,a.refresh*3))
                 seq+=1
                 for x in meta: x['window_pps']=round(x['window_packets']/min(a.window,max(now-start,.001)),2)
-                report=dict(sequence=seq,effective_uid=os.geteuid(),window_seconds=a.window,elapsed_seconds=round(now-start,3),
+                usage=resource.getrusage(resource.RUSAGE_SELF); child=resource.getrusage(resource.RUSAGE_CHILDREN)
+                report=dict(sequence=seq,effective_uid=os.geteuid(),filter=a.filter,buffer_mib=a.buffer_mib,immediate=a.immediate,
+                    resource_usage=dict(self_cpu_seconds=usage.ru_utime+usage.ru_stime,child_cpu_seconds=child.ru_utime+child.ru_stime,self_peak_rss_kib=usage.ru_maxrss,child_peak_rss_kib=child.ru_maxrss),window_seconds=a.window,elapsed_seconds=round(now-start,3),
                     interfaces=meta,comparisons=reports,warning='Unmatched observations are not proof of a drop; window boundaries and capture loss apply.')
-                if a.tui or (not a.json and sys.stdout.isatty()):
-                    print(('\x1b[2J\x1b[H' if sys.stdout.isatty() else '')+render(report),flush=True)
+                if dashboard: dashboard.draw(report)
                 else: print(json.dumps(report,separators=(',',':')),flush=True)
                 if any(x['capture_error'] for x in meta): return 1
                 if stop.is_set() or (a.duration and now-start>=a.duration): break
